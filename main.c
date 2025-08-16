@@ -1,15 +1,22 @@
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <termios.h>
 #include <unistd.h>
 
-#define X_POINT_CLOUD_SIZE 300
-#define Y_POINT_CLOUD_SIZE 150
-#define radius_a 20
-// #define radius_b 2
+#define radius_a 15
+#define radius_b 5
+#define TO_RAD(angle) angle *M_PI / 180
 
 struct termios original_termios; // origional settings
+int MAX_ROWS = 0;
+int MAX_COLS = 0;
+int MAX_HEIGHT = 15;
+int ***point_cloud;
+int origin_x, origin_y, origin_z;
+int a, b, c, d; // 2d plane parameters for projection
 
 void enable_raw_mode() {
   if (tcgetattr(STDIN_FILENO, &original_termios) == -1) {
@@ -29,40 +36,93 @@ void disable_raw_mode() {
 
 void clear_screen() {
   write(STDOUT_FILENO, "\x1b[2J", sizeof("\x1b[2J"));
-  write(STDOUT_FILENO, "\x1b[2;0H", sizeof("\x1b[2;0H"));
+  write(STDOUT_FILENO, "\x1b[1;1H", sizeof("\x1b[1;1H"));
 }
-
-int point_cloud[X_POINT_CLOUD_SIZE][Y_POINT_CLOUD_SIZE] = {{0}};
-int origin_x = X_POINT_CLOUD_SIZE / 2, origin_y = Y_POINT_CLOUD_SIZE / 2;
 
 void calculate_torus_coordinates() {
   for (int theta = 0; theta < 360; theta++) {
-    // point_cloud[origin_x + (int)((theta * POINT_CLOUD_SIZE / 360) *
-    //                              cos(theta * M_PI / 180))]
-    //            [origin_y + (int)((theta * POINT_CLOUD_SIZE / 360) *
-    //                              sin(theta * M_PI / 180))] = 1;
+    // SPIRAL COORDINATES
+    // int s = (int)(theta * radius_a / 360);
+    // int x = origin_x + (int)(2.2 * s * cos(theta * M_PI / 180));
+    // int y = origin_y + (int)(s * sin(theta * M_PI / 180));
+    // int z = 0;
 
-    int x = origin_x + (int)(2.2 * radius_a * cos(theta * M_PI / 180));
-    int y = origin_y + (int)(radius_a * sin(theta * M_PI / 180));
-    // if (x < 0 || x > POINT_CLOUD_SIZE - 1 || y < 0 ||
-    //     y > POINT_CLOUD_SIZE - 1) {
-    //   printf("invalid point calculated, x: %d ; y: %d", x, y);
-    //   exit(1);
-    // }
-    point_cloud[x][y] = 1;
-    // printf("%d\n", origin_x + radius_a * (int)cos(theta * M_PI / 180));
+    // CIRCLE COORDINATES
+    // int x = origin_x + (int)(2.2 * radius_a * cos(theta * M_PI / 180));
+    // int y = origin_y + (int)(radius_a * sin(theta * M_PI / 180));
+
+    // SPHERE COORDINATES
+    int pre_x = origin_x + (int)(2.2 * radius_a * cos(TO_RAD(theta)));
+    int pre_y = origin_y + (int)(radius_a * sin(TO_RAD(theta)));
+    int x, y, z;
+    for (int alpha = 0; alpha < 360; alpha++) {
+      x = pre_x + (radius_b * cos(TO_RAD(alpha)) * cos(TO_RAD(theta)));
+      y = pre_y + (radius_b * cos(TO_RAD(alpha)) * sin(TO_RAD(theta)));
+      z = origin_z + (radius_b * sin(TO_RAD(alpha)));
+      if (x < 0 || x > MAX_COLS - 1 || y < 0 || y > MAX_ROWS - 1 || z < 0 ||
+          z > MAX_HEIGHT - 1) {
+        printf("invalid point calculated, x: %d; y: %d; z: %d; MAX_COLS: %d; "
+               "MAX_ROWS: %d; MAX_HEIGHT: %d;\n",
+               x, y, z, MAX_COLS, MAX_ROWS, MAX_HEIGHT);
+        printf("----------window size is not sufficient----------\n");
+        disable_raw_mode();
+        exit(1);
+      }
+      point_cloud[x][y][z] = 1;
+    }
   }
 }
 
 void print_point_cloud() {
   char c;
-  for (int y = 0; y < Y_POINT_CLOUD_SIZE; y++) {
-    for (int x = 0; x < X_POINT_CLOUD_SIZE; x++) {
-      c = point_cloud[x][y] == 1 ? '#' : '.';
-      write(STDOUT_FILENO, &c, 1);
+  for (int z = 0; z < MAX_HEIGHT; z++) {
+    for (int y = 0; y < MAX_ROWS; y++) {
+      for (int x = 0; x < MAX_COLS; x++) {
+        c = (point_cloud[x][y][z] == 1) ? '#' : '-';
+        write(STDOUT_FILENO, &c, 1);
+      }
+      write(STDOUT_FILENO, "\x1b[1E", sizeof("\x1b[1E"));
     }
-    write(STDOUT_FILENO, "\x1b[1E", sizeof("\x1b[1E"));
+    sleep(1);
+    clear_screen();
   }
+}
+
+void initialize_point_cloud() {
+  write(STDOUT_FILENO, "\x1b[9999;9999H",
+        sizeof("\x1b[9999;9999H")); // move to end of screen
+  write(STDOUT_FILENO, "\x1b[6n", sizeof("\x1b[6n"));
+  char ch;
+  char inp_str[100] = "";
+  char ptr = 0;
+  while ((ch = getchar()) != 'R') {
+    if (ch == EOF)
+      break;
+    if (isprint(ch) > 0 && ptr + 1 < 100) {
+      inp_str[ptr] = ch;
+      ptr++;
+    }
+  }
+  inp_str[ptr] = '\0';
+  if (sscanf(inp_str, "[%d;%d", &MAX_ROWS, &MAX_COLS) == 2) {
+    point_cloud = malloc((MAX_COLS) * sizeof(int **));
+    point_cloud[0] = malloc(MAX_ROWS * MAX_COLS * sizeof(int *));
+    point_cloud[0][0] = malloc(MAX_COLS * MAX_ROWS * MAX_HEIGHT * sizeof(int));
+    memset(point_cloud[0][0], 0,
+           MAX_COLS * MAX_ROWS * MAX_HEIGHT * sizeof(int));
+    for (int i = 0; i < MAX_COLS; i++) {
+      point_cloud[i] = point_cloud[0] + i * MAX_ROWS;
+      for (int j = 0; j < MAX_ROWS; j++) {
+        point_cloud[i][j] = point_cloud[0][0] + MAX_HEIGHT * (i * MAX_ROWS + j);
+      }
+    }
+    origin_x = MAX_COLS / 2;
+    origin_y = MAX_ROWS / 2;
+    origin_z = MAX_HEIGHT / 2;
+  } else {
+    perror("unable to get the window size.\n");
+  }
+  write(STDOUT_FILENO, "\x1b[1;1H", sizeof("\x1b[1;1H"));
 }
 
 void draw_torus() {
@@ -73,12 +133,16 @@ void draw_torus() {
 int main(int argc, char *argv[]) {
   enable_raw_mode();
   clear_screen();
+  initialize_point_cloud();
   draw_torus();
   char c;
   while (read(STDIN_FILENO, &c, 1) > 0) {
     if (c == 'q') {
       clear_screen();
       disable_raw_mode();
+      free(point_cloud[0][0]);
+      free(point_cloud[0]);
+      free(point_cloud);
       exit(0);
     }
     //  TODO: add keyboard controls
