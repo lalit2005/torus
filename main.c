@@ -10,13 +10,17 @@
 #define radius_b 5
 #define TO_RAD(angle) angle *M_PI / 180
 
+// the first char is the background
+// const char *symbols = " .-;#";
+const char *symbols = "  .:_,;*-=#@";
+
 struct termios original_termios; // origional settings
 int MAX_ROWS = 0;
 int MAX_COLS = 0;
 int MAX_HEIGHT = 15;
 int ***point_cloud;
+int **screen_canvas;
 int origin_x, origin_y, origin_z;
-int a, b, c, d; // 2d plane parameters for projection
 
 void enable_raw_mode() {
   if (tcgetattr(STDIN_FILENO, &original_termios) == -1) {
@@ -39,6 +43,31 @@ void clear_screen() {
   write(STDOUT_FILENO, "\x1b[1;1H", sizeof("\x1b[1;1H"));
 }
 
+void quit_program(int status) {
+  clear_screen();
+  disable_raw_mode();
+  free(point_cloud[0][0]);
+  free(point_cloud[0]);
+  free(point_cloud);
+  free(screen_canvas[0]);
+  free(screen_canvas);
+  exit(status);
+}
+
+int get_depth_int(int z) {
+  int symbols_size = strlen(symbols);
+  int n = (symbols_size * (z + 10) / (MAX_HEIGHT + 10));
+  return n;
+}
+
+char get_depth_char(int n) {
+  if (n > strlen(symbols)) {
+    printf("invalid symbol code: %d\n", n);
+    quit_program(1);
+  }
+  return symbols[n];
+}
+
 void calculate_torus_coordinates() {
   for (int theta = 0; theta < 360; theta++) {
     // SPIRAL COORDINATES
@@ -52,7 +81,7 @@ void calculate_torus_coordinates() {
     // int y = origin_y + (int)(radius_a * sin(theta * M_PI / 180));
 
     // SPHERE COORDINATES
-    int pre_x = origin_x + (int)(2.2 * radius_a * cos(TO_RAD(theta)));
+    int pre_x = origin_x + (int)(radius_a * cos(TO_RAD(theta)));
     int pre_y = origin_y + (int)(radius_a * sin(TO_RAD(theta)));
     int x, y, z;
     for (int alpha = 0; alpha < 360; alpha++) {
@@ -65,11 +94,45 @@ void calculate_torus_coordinates() {
                "MAX_ROWS: %d; MAX_HEIGHT: %d;\n",
                x, y, z, MAX_COLS, MAX_ROWS, MAX_HEIGHT);
         printf("----------window size is not sufficient----------\n");
-        disable_raw_mode();
-        exit(1);
+        quit_program(1);
       }
-      point_cloud[x][y][z] = 1;
+      point_cloud[x][y][z] = get_depth_int(z);
     }
+  }
+}
+
+void render_to_screen_canvas(int focus, int d) {
+  int u, v;
+  for (int z = 0; z < MAX_HEIGHT; z++) {
+    for (int x = 0; x < MAX_COLS; x++) {
+      for (int y = 0; y < MAX_ROWS; y++) {
+        if (point_cloud[x][y][z]) {
+          // For point P(x0,y0,z0) and plane Ax+By+Cz+D=0, projected point P′
+          // is: P′=P−Ax0+By0+Cz0+DA2+B2+C2⋅(A,B,C)
+          //
+          // This will give you the 2D coordinates of the projected points on
+          // the plane
+
+          // for orthogonal projection - top view
+          // u = (focus * (x - origin_x)) / (z - origin_z + d) + origin_x;
+          // v = (focus * (y - origin_y)) / (z - origin_z + d) + origin_y;
+          u = (focus * x) / (z + d) + origin_x / 2;
+          v = (focus * y) / (z + d) + origin_y / 2;
+          screen_canvas[u][v] = get_depth_int(z);
+        }
+      }
+    }
+  }
+}
+
+void print_canvas() {
+  int c;
+  for (int y = 0; y < MAX_ROWS; y++) {
+    for (int x = 0; x < MAX_COLS; x++) {
+      c = get_depth_char(screen_canvas[x][y]);
+      write(STDOUT_FILENO, &c, 1);
+    }
+    write(STDOUT_FILENO, "\x1b[1E", sizeof("\x1b[1E"));
   }
 }
 
@@ -78,12 +141,13 @@ void print_point_cloud() {
   for (int z = 0; z < MAX_HEIGHT; z++) {
     for (int y = 0; y < MAX_ROWS; y++) {
       for (int x = 0; x < MAX_COLS; x++) {
-        c = (point_cloud[x][y][z] == 1) ? '#' : '-';
+        c = get_depth_char(point_cloud[x][y][z]);
         write(STDOUT_FILENO, &c, 1);
       }
       write(STDOUT_FILENO, "\x1b[1E", sizeof("\x1b[1E"));
     }
-    sleep(1);
+    // sleep(1);
+    usleep(1000);
     clear_screen();
   }
 }
@@ -105,6 +169,13 @@ void initialize_point_cloud() {
   }
   inp_str[ptr] = '\0';
   if (sscanf(inp_str, "[%d;%d", &MAX_ROWS, &MAX_COLS) == 2) {
+    screen_canvas = malloc(MAX_COLS * sizeof(int *));
+    screen_canvas[0] = malloc(MAX_ROWS * MAX_COLS * sizeof(int));
+    for (int i = 0; i < MAX_COLS; i++) {
+      screen_canvas[i] = screen_canvas[0] + i * MAX_ROWS;
+    }
+    memset(screen_canvas[0], 0, MAX_ROWS * MAX_COLS * sizeof(int));
+
     point_cloud = malloc((MAX_COLS) * sizeof(int **));
     point_cloud[0] = malloc(MAX_ROWS * MAX_COLS * sizeof(int *));
     point_cloud[0][0] = malloc(MAX_COLS * MAX_ROWS * MAX_HEIGHT * sizeof(int));
@@ -127,7 +198,17 @@ void initialize_point_cloud() {
 
 void draw_torus() {
   calculate_torus_coordinates();
-  print_point_cloud();
+  // print_point_cloud();
+
+  render_to_screen_canvas(50, 80);
+  print_canvas();
+
+  // for (int focus = 25; focus <= 150; focus += 5) {
+  //   render_to_screen_canvas(focus, focus * 2);
+  //   print_canvas();
+  //   sleep(1);
+  //   clear_screen();
+  // }
 }
 
 int main(int argc, char *argv[]) {
@@ -138,12 +219,7 @@ int main(int argc, char *argv[]) {
   char c;
   while (read(STDIN_FILENO, &c, 1) > 0) {
     if (c == 'q') {
-      clear_screen();
-      disable_raw_mode();
-      free(point_cloud[0][0]);
-      free(point_cloud[0]);
-      free(point_cloud);
-      exit(0);
+      quit_program(0);
     }
     //  TODO: add keyboard controls
   }
